@@ -1,0 +1,227 @@
+"""Grounded-answer checker.
+
+Given a source text and a model answer, decide whether every claim in the
+answer is supported by the source.
+
+Design (deliberately small and explainable):
+1. Split the answer into claims (sentences).
+2. Deterministic checks first: every number, date, and proper name in a
+   claim must appear in the source exactly (after normalising commas etc.).
+   A changed number is flagged even if the rest of the sentence overlaps
+   perfectly -- token overlap alone would miss it.
+3. Semantic check: content-word overlap between the claim and the source,
+   with a small synonym map and light stemming so a genuine paraphrase
+   passes but an added, unsupported detail does not.
+
+No API keys and no network calls are needed. An LLM could replace step 3
+later; the deterministic checks should stay either way.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+from dataclasses import dataclass, field
+
+# Words that carry no factual content for overlap purposes.
+STOPWORDS = {
+    "a", "an", "the", "is", "are", "was", "were", "be", "been", "being",
+    "it", "its", "this", "that", "these", "those", "and", "or", "but",
+    "of", "to", "in", "on", "at", "for", "with", "by", "from", "as",
+    "you", "your", "yours", "i", "we", "they", "he", "she", "them",
+    "their", "his", "her", "our", "my", "me", "him", "us",
+    "also", "then", "than", "so", "such", "into", "per", "each",
+    "will", "would", "can", "could", "has", "have", "had", "do", "does",
+}
+
+# Small, explicit synonym map: paraphrase words -> canonical word.
+# Kept tiny on purpose; every entry here is a claim about meaning that a
+# reviewer can check, unlike an embedding score.
+SYNONYMS = {
+    "draft": "write", "drafts": "write", "drafted": "write",
+    "compose": "write", "composes": "write",
+    "send": "email", "sends": "email", "sent": "email",
+    "mail": "email", "mails": "email",
+    "monthly": "month", "yearly": "year", "annually": "year",
+    "price": "cost", "priced": "cost", "charge": "cost",
+    "charges": "cost", "fee": "cost",
+    "start": "found", "started": "found", "launch": "found",
+    "launched": "found", "established": "found",
+    "buy": "purchase", "bought": "purchase",
+    "approx": "about", "approximately": "about", "around": "about",
+    "big": "large", "huge": "large",
+}
+
+# A claim passes the semantic check if at least this fraction of its
+# content words appear (after synonym/stem normalisation) in the source.
+OVERLAP_THRESHOLD = 0.60
+
+_MONTHS = (
+    "january|february|march|april|may|june|july|august|september|"
+    "october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|"
+    "oct|nov|dec"
+)
+_DATE_PATTERNS = [
+    re.compile(rf"\b\d{{1,2}}\s+(?:{_MONTHS})\s+\d{{4}}\b", re.I),
+    re.compile(rf"\b(?:{_MONTHS})\s+\d{{1,2}},?\s+\d{{4}}\b", re.I),
+    re.compile(r"\b\d{4}-\d{2}-\d{2}\b"),
+    re.compile(r"\b\d{1,2}/\d{1,2}/\d{4}\b"),
+]
+_NUMBER_RE = re.compile(r"₹?\s?\d[\d,]*(?:\.\d+)?%?")
+_WORD_RE = re.compile(r"[a-zA-Z][a-zA-Z'-]*")
+# Capitalised name sequences, e.g. "Meera Nair", "Bengaluru", "LinkedIn".
+_NAME_RE = re.compile(r"\b(?:[A-Z][a-z]+|[A-Z]{2,})(?:\s+(?:[A-Z][a-z]+|[A-Z]{2,}))*\b")
+
+
+@dataclass
+class ClaimResult:
+    claim: str
+    supported: bool
+    reasons: list[str] = field(default_factory=list)
+    overlap: float = 0.0
+
+
+@dataclass
+class CheckResult:
+    verdict: str  # "grounded" | "not_grounded" | "insufficient_source"
+    grounded: bool
+    claims: list[ClaimResult]
+
+    @property
+    def unsupported_claims(self) -> list[ClaimResult]:
+        return [c for c in self.claims if not c.supported]
+
+    def to_dict(self) -> dict:
+        return {
+            "verdict": self.verdict,
+            "grounded": self.grounded,
+            "unsupported_claims": [
+                {"claim": c.claim, "reasons": c.reasons, "overlap": round(c.overlap, 2)}
+                for c in self.unsupported_claims
+            ],
+            "claims_checked": len(self.claims),
+        }
+
+
+def split_claims(answer: str) -> list[str]:
+    """Split an answer into sentence-sized claims."""
+    parts = re.split(r"(?<=[.!?])\s+|;\s*", answer.strip())
+    return [p.strip(" .") for p in parts if p and p.strip(" .")]
+
+
+def _stem(word: str) -> str:
+    """Very light stemming: enough for writes/writing, posts/post."""
+    for suffix in ("ing", "edly", "ed", "es", "s"):
+        if word.endswith(suffix) and len(word) - len(suffix) >= 3:
+            return word[: -len(suffix)]
+    return word
+
+
+def content_tokens(text: str) -> set[str]:
+    tokens = set()
+    for raw in _WORD_RE.findall(text.lower()):
+        word = SYNONYMS.get(raw, raw)
+        if word in STOPWORDS:
+            continue
+        tokens.add(_stem(SYNONYMS.get(word, word)))
+    return tokens
+
+
+def extract_numbers(text: str) -> set[str]:
+    numbers = set()
+    for match in _NUMBER_RE.findall(text):
+        cleaned = match.replace("₹", "").replace(",", "").strip()
+        if cleaned.endswith(".0"):
+            cleaned = cleaned[:-2]
+        if cleaned:
+            numbers.add(cleaned)
+    return numbers
+
+
+def extract_dates(text: str) -> set[str]:
+    dates = set()
+    for pattern in _DATE_PATTERNS:
+        for match in pattern.findall(text):
+            dates.add(re.sub(r"\s+", " ", match.lower().replace(",", "")).strip())
+    return dates
+
+
+def extract_names(text: str) -> set[str]:
+    """Proper names in a claim, skipping the sentence-initial word.
+
+    The first word of a sentence is capitalised whether or not it is a
+    name, so it is only treated as a name if it continues into a
+    multi-word capitalised sequence (e.g. "Meera Nair founded ...").
+    """
+    names = set()
+    for match in _NAME_RE.finditer(text):
+        name = match.group(0)
+        if match.start() == 0 and " " not in name:
+            continue
+        if name.lower() in {"i"}:
+            continue
+        names.add(name.lower())
+    return names
+
+
+def check_claim(claim: str, source: str, source_tokens: set[str]) -> ClaimResult:
+    reasons: list[str] = []
+
+    # 1. Deterministic checks: numbers, dates, names must match exactly.
+    for number in sorted(extract_numbers(claim) - extract_numbers(source)):
+        reasons.append(f"number '{number}' is not in the source")
+    for date in sorted(extract_dates(claim) - extract_dates(source)):
+        reasons.append(f"date '{date}' is not in the source")
+    source_lower = source.lower()
+    for name in sorted(extract_names(claim)):
+        if name not in source_lower:
+            reasons.append(f"name '{name}' is not in the source")
+
+    # 2. Semantic check: content-word overlap with the source.
+    claim_tokens = content_tokens(claim)
+    if claim_tokens:
+        overlap = len(claim_tokens & source_tokens) / len(claim_tokens)
+    else:
+        overlap = 1.0  # e.g. a claim that is only a number, already checked
+    if overlap < OVERLAP_THRESHOLD:
+        missing = sorted(claim_tokens - source_tokens)
+        reasons.append(
+            f"only {overlap:.0%} of content words appear in the source "
+            f"(unsupported words: {', '.join(missing)})"
+        )
+
+    return ClaimResult(
+        claim=claim, supported=not reasons, reasons=reasons, overlap=overlap
+    )
+
+
+def check_grounded(source: str, answer: str) -> CheckResult:
+    """Main entry point: is `answer` grounded in `source`?"""
+    claims = split_claims(answer)
+    if not source.strip():
+        # Never call an answer grounded against an empty source.
+        results = [
+            ClaimResult(c, False, ["source is empty; nothing can be verified"])
+            for c in claims
+        ]
+        return CheckResult("insufficient_source", False, results)
+    if not claims:
+        return CheckResult("insufficient_source", False, [])
+
+    source_tokens = content_tokens(source)
+    results = [check_claim(c, source, source_tokens) for c in claims]
+    grounded = all(r.supported for r in results)
+    return CheckResult("grounded" if grounded else "not_grounded", grounded, results)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Check if an answer is grounded in a source.")
+    parser.add_argument("--source", required=True, help="Source text")
+    parser.add_argument("--answer", required=True, help="Model answer to check")
+    args = parser.parse_args()
+    print(json.dumps(check_grounded(args.source, args.answer).to_dict(), indent=2))
+
+
+if __name__ == "__main__":
+    main()
