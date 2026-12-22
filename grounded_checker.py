@@ -75,6 +75,9 @@ _ANTONYMS = [("before", "after"), ("more", "less"), ("increase", "decrease"),
 # even when overall overlap is high ("costs X and is free forever").
 _PROMISE_WORDS = {"free","forever","unlimited","guaranteed","guarantee",
                   "always","never","best","fastest","cheapest","lifetime"}
+# Qualifiers that change what a number/claim means: "only", "up to",
+# "more than", "twice", am/pm. Must-match like promise words.
+_QUALIFIERS = {"only","twice","double","doubled","half","am","pm"}
 _NUMBER_WORDS = {"one":"1","two":"2","three":"3","four":"4","five":"5",
                  "six":"6","seven":"7","eight":"8","nine":"9","ten":"10"}
 # Sentence-initial words that are capitalised by position, not names.
@@ -86,7 +89,7 @@ _MONTHS = (
     "october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|"
     "oct|nov|dec"
 )
-_NUMBER_RE = re.compile(r"[₹$€£]?\s?\d[\d,]*(?:\.\d+)?\s?(?:%|[kKmM]\b)?")
+_NUMBER_RE = re.compile(r"[₹$€£]?\s?-?\d[\d,]*(?:\.\d+)?\s?(?:%|[kKmM]\b)?")
 _CURRENCY = {"₹": "INR", "$": "USD", "€": "EUR", "£": "GBP"}
 _URL_RE = re.compile(r"\b(?:https?://)?(?:[a-z0-9-]+\.)+(?:com|in|co|org|net|io|ai)(?:/\S*)?", re.I)
 _EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+")
@@ -145,7 +148,7 @@ def content_tokens(text: str) -> set[str]:
     tokens = set()
     for raw in _WORD_RE.findall(text.lower()):
         word = SYNONYMS.get(raw, raw)
-        if word in STOPWORDS or word == "%" or word in _MONTH_WORDS or word in {"k", "m"}:
+        if word in STOPWORDS or word == "%" or word in _MONTH_WORDS or word in {"k", "m", "lakh", "crore", "million", "billion"}:
             continue
         tokens.add(_stem(SYNONYMS.get(word, word)))
     return tokens
@@ -169,6 +172,12 @@ def extract_numbers(text: str) -> set[str]:
             continue
         if cleaned:
             numbers.add(cleaned + ("%" if "%" in match else ""))
+    for n, unit in re.findall(r"(\d[\d,]*(?:\.\d+)?)\s*(lakh|crore|million|billion)\b", text, re.I):
+        mult = {"lakh": 100_000, "crore": 10_000_000,
+                "million": 1_000_000, "billion": 1_000_000_000}[unit.lower()]
+        plain = format(Decimal(n.replace(",", "")).normalize(), "f")
+        numbers.discard(plain)
+        numbers.add(format((Decimal(n.replace(",", "")) * mult).normalize(), "f"))
     for n in re.findall(r"(\d[\d,]*(?:\.\d+)?)\s*percent\b", text, re.I):
         plain = format(Decimal(n.replace(",", "")).normalize(), "f")
         numbers.discard(plain)
@@ -254,6 +263,11 @@ def check_claim(claim: str, source: str, source_tokens: set[str]) -> ClaimResult
         reasons.append("claim negates something the source does not negate")
     for w in sorted((claim_words & _PROMISE_WORDS) - source_words):
         reasons.append(f"unsupported promise '{w}' is not in the source")
+    for w in sorted((claim_words & _QUALIFIERS) - source_words):
+        reasons.append(f"unsupported qualifier '{w}' is not in the source")
+    for phrase in ("more than", "less than", "up to", "at least", "at most"):
+        if phrase in claim.lower() and phrase not in source_lower:
+            reasons.append(f"unsupported qualifier '{phrase}' is not in the source")
     for w, digit in _NUMBER_WORDS.items():
         if w in claim_words and digit not in extract_numbers(source) and w not in source_words:
             reasons.append(f"number '{w}' is not in the source")
