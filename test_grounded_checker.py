@@ -105,5 +105,23 @@ class TestGroundedChecker(unittest.TestCase):
         self.assertEqual(result.verdict, "no_claims")
 
 
+    def test_percent_is_not_a_plain_number(self):
+        self.assertFalse(check_grounded("10 users joined.", "10% of users joined.").grounded)
+        self.assertTrue(check_grounded("Discount is 10%.", "Discount is 10 percent.").grounded)
+
+    def test_currency_swap_is_flagged(self):
+        self.assertFalse(check_grounded("It costs $100.", "It costs ₹100.").grounded)
+
+    def test_changed_link_is_flagged(self):
+        self.assertFalse(check_grounded("See example.com for pricing.",
+                                        "See example.org for pricing.").grounded)
+
+    def test_invalid_date_is_flagged(self):
+        self.assertFalse(check_grounded("Due 2026-02-28.", "Due 2026-02-30.").grounded)
+
+    def test_k_suffix_matches_full_number(self):
+        self.assertTrue(check_grounded("Price is 100000.", "Price is 100k.").grounded)
+
+
 if __name__ == "__main__":
     unittest.main()
