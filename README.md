@@ -86,8 +86,9 @@ answer ──► split into claims (sentences)
               │
               ├─► deterministic checks (must match source exactly)
               │     • every number  (₹1,999 in source ≠ ₹3,500 in answer)
-              │     • every date
-              │     • every proper name
+              │     • every date, proper name, currency, link/email
+              │     • negation / antonym flips, promise words
+              │       ("free forever"), qualifiers ("only", "up to")
               │
               └─► semantic check
                     content-word overlap between claim and source,
@@ -132,7 +133,11 @@ Honest limits, in roughly the order I would hit them in production:
    the document grows — unrelated sections supply matching words. The fix
    is checking each claim against the best-matching source passage, not
    the full text.
-6. **Numbers in words.** One–ten are matched ("five posts" = 5), but
+6. **Word order / roles.** "Meera hired Priya" vs "Priya hired Meera",
+   and a swapped range ("10 to 20" vs "20 to 10"), pass — overlap has no
+   notion of who did what to whom. That needs claim-level semantic
+   comparison against the best-matching source sentence.
+7. **Numbers in words.** One–ten are matched ("five posts" = 5), but
    "three thousand rupees" vs "₹3,000" are not. Same for relative dates ("next month"), ambiguous slash
    dates (03/04/2026 is read as 3 April, Indian format), and accented
    names ("José" vs "Jose" false-flags; unicode normalisation is the fix).
@@ -170,6 +175,10 @@ my tests caught:
   match "₹1,999". Each now has a regression test.
 - The name extractor initially flagged the first word of every sentence
   as an unknown proper name ("For ₹1,999 monthly, ..." → name "for"),
-  which false-flagged a correct paraphrase. Sentence-initial words are
-  now only treated as names inside a multi-word capitalised sequence
-  (`test_paraphrase_passes`).
+  which false-flagged a correct paraphrase. Known sentence starters are
+  now exempt, while a sentence-initial invented name is still caught
+  (`test_paraphrase_passes`, `test_sentence_initial_invented_name_is_flagged`).
+- A later pass probed meaning-changing qualifiers: "only", "up to 50%",
+  "5 pm" against "5 am", and "-5" against "5" all passed on overlap.
+  They are now deterministic must-match checks, and Indian units are
+  normalised ("1 lakh" = 100000) so a correct claim does not false-flag.
