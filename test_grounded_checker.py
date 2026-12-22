@@ -123,5 +123,16 @@ class TestGroundedChecker(unittest.TestCase):
         self.assertTrue(check_grounded("Price is 100000.", "Price is 100k.").grounded)
 
 
+    def test_unsupported_promise_is_flagged(self):
+        r = check_grounded("PostPilot costs \u20b91,999 per month.",
+                           "PostPilot costs \u20b91,999 per month and is free forever.")
+        self.assertFalse(r.grounded)
+    def test_number_word_mismatch_is_flagged(self):
+        r = check_grounded("The plan includes 5 posts.", "The plan includes six posts.")
+        self.assertFalse(r.grounded)
+    def test_number_word_match_passes(self):
+        r = check_grounded("The plan includes 5 posts.", "The plan includes five posts.")
+        self.assertTrue(r.grounded)
+
 if __name__ == "__main__":
     unittest.main()
