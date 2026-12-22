@@ -79,7 +79,10 @@ _PROMISE_WORDS = {"free","forever","unlimited","guaranteed","guarantee",
 # "more than", "twice", am/pm. Must-match like promise words.
 _QUALIFIERS = {"only","twice","double","doubled","half","am","pm"}
 _NUMBER_WORDS = {"one":"1","two":"2","three":"3","four":"4","five":"5",
-                 "six":"6","seven":"7","eight":"8","nine":"9","ten":"10"}
+                 "six":"6","seven":"7","eight":"8","nine":"9","ten":"10",
+                 "eleven":"11","twelve":"12","twenty":"20","thirty":"30",
+                 "forty":"40","fifty":"50","sixty":"60","seventy":"70",
+                 "eighty":"80","ninety":"90","hundred":"100"}
 # Sentence-initial words that are capitalised by position, not names.
 _STARTERS = {"for", "the", "a", "an", "it", "this", "that", "in", "on", "at",
              "with", "by", "as", "if", "when", "monthly", "yearly", "however"}
@@ -186,7 +189,14 @@ def extract_numbers(text: str) -> set[str]:
 
 
 def extract_currencies(text: str) -> set[str]:
-    return {_CURRENCY[c] for c in text if c in _CURRENCY}
+    found = {_CURRENCY[c] for c in text if c in _CURRENCY}
+    # Same currency written as a word/code: "Rs. 999" and "INR 999" are ₹999.
+    for word, code in (("rs", "INR"), ("inr", "INR"), ("rupees", "INR"),
+                       ("usd", "USD"), ("dollars", "USD"), ("eur", "EUR"),
+                       ("gbp", "GBP"), ("pounds", "GBP")):
+        if re.search(rf"\b{word}\b", text, re.I):
+            found.add(code)
+    return found
 
 
 def extract_links(text: str) -> set[str]:
