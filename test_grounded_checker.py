@@ -74,15 +74,35 @@ class TestGroundedChecker(unittest.TestCase):
         result = check_grounded(SOURCE, answer)
         self.assertTrue(result.grounded, result.to_dict())
 
-    @unittest.expectedFailure
-    def test_negation_is_a_known_limitation(self):
-        # KNOWN FAILURE, kept on purpose: the source says PostPilot emails
-        # posts for approval; this answer says the opposite with almost the
-        # same words, so overlap passes it. Bag-of-words cannot see "does
-        # not". This is the first case an eval set + semantic step must fix.
+    def test_negation_is_flagged(self):
+        # Same words, opposite meaning: overlap alone passes this, so the
+        # negation-flip check must catch it.
         answer = "PostPilot does not email posts for approval."
         result = check_grounded(SOURCE, answer)
         self.assertFalse(result.grounded)
+
+    def test_antonym_swap_is_flagged(self):
+        source = "PostPilot emails posts before approval."
+        result = check_grounded(source, "PostPilot emails posts after approval.")
+        self.assertFalse(result.grounded)
+
+    def test_sentence_initial_invented_name_is_flagged(self):
+        result = check_grounded(SOURCE, "Priya founded PostPilot in Bengaluru.")
+        self.assertFalse(result.grounded)
+
+    def test_same_date_different_format_passes(self):
+        source = "The plan renews on 21 December 2026."
+        result = check_grounded(source, "The plan renews on December 21, 2026.")
+        self.assertTrue(result.grounded, result.to_dict())
+
+    def test_decimal_formatting_variants_pass(self):
+        result = check_grounded(SOURCE, "PostPilot costs 1999.00 per month.")
+        self.assertTrue(result.grounded, result.to_dict())
+
+    def test_empty_answer_is_not_grounded(self):
+        result = check_grounded(SOURCE, "")
+        self.assertFalse(result.grounded)
+        self.assertEqual(result.verdict, "no_claims")
 
 
 if __name__ == "__main__":
