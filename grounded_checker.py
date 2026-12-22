@@ -25,6 +25,10 @@ import re
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 
+_MONTH_WORDS = {"january","february","march","april","may","june","july",
+    "august","september","october","november","december","jan","feb","mar",
+    "apr","jun","jul","aug","sep","sept","oct","nov","dec"}
+
 # Words that carry no factual content for overlap purposes.
 STOPWORDS = {
     "a", "an", "the", "is", "are", "was", "were", "be", "been", "being",
@@ -51,6 +55,7 @@ SYNONYMS = {
     "launched": "found", "established": "found",
     "buy": "purchase", "bought": "purchase",
     "approx": "about", "approximately": "about", "around": "about",
+    "percent": "%", "percentage": "%",
     "big": "large", "huge": "large",
 }
 
@@ -74,13 +79,10 @@ _MONTHS = (
     "october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|"
     "oct|nov|dec"
 )
-_DATE_PATTERNS = [
-    re.compile(rf"\b\d{{1,2}}\s+(?:{_MONTHS})\s+\d{{4}}\b", re.I),
-    re.compile(rf"\b(?:{_MONTHS})\s+\d{{1,2}},?\s+\d{{4}}\b", re.I),
-    re.compile(r"\b\d{4}-\d{2}-\d{2}\b"),
-    re.compile(r"\b\d{1,2}/\d{1,2}/\d{4}\b"),
-]
-_NUMBER_RE = re.compile(r"₹?\s?\d[\d,]*(?:\.\d+)?%?")
+_NUMBER_RE = re.compile(r"[₹$€£]?\s?\d[\d,]*(?:\.\d+)?\s?(?:%|[kKmM]\b)?")
+_CURRENCY = {"₹": "INR", "$": "USD", "€": "EUR", "£": "GBP"}
+_URL_RE = re.compile(r"\b(?:https?://)?(?:[a-z0-9-]+\.)+(?:com|in|co|org|net|io|ai)(?:/\S*)?", re.I)
+_EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+")
 _WORD_RE = re.compile(r"[a-zA-Z][a-zA-Z'-]*")
 # Capitalised name sequences, e.g. "Meera Nair", "Bengaluru", "LinkedIn".
 _NAME_RE = re.compile(r"\b(?:[A-Z][a-z]+|[A-Z]{2,})(?:\s+(?:[A-Z][a-z]+|[A-Z]{2,}))*\b")
@@ -96,7 +98,7 @@ class ClaimResult:
 
 @dataclass
 class CheckResult:
-    verdict: str  # "grounded" | "not_grounded" | "insufficient_source"
+    verdict: str  # grounded | not_grounded | insufficient_source | no_claims
     grounded: bool
     claims: list[ClaimResult]
 
@@ -136,23 +138,45 @@ def content_tokens(text: str) -> set[str]:
     tokens = set()
     for raw in _WORD_RE.findall(text.lower()):
         word = SYNONYMS.get(raw, raw)
-        if word in STOPWORDS:
+        if word in STOPWORDS or word == "%" or word in _MONTH_WORDS or word in {"k", "m"}:
             continue
         tokens.add(_stem(SYNONYMS.get(word, word)))
     return tokens
 
 
 def extract_numbers(text: str) -> set[str]:
+    """Normalise numbers, but keep % distinct: 10 users != 10% users,
+    and 100k == 100000. Currency symbols are checked separately."""
     numbers = set()
     for match in _NUMBER_RE.findall(text):
-        cleaned = match.replace("₹", "").replace(",", "").replace("%", "").strip()
+        raw = match.strip()
+        mult = 1
+        if re.search(r"[kK]$", raw):
+            mult, raw = 1_000, raw[:-1]
+        elif re.search(r"[mM]$", raw):
+            mult, raw = 1_000_000, raw[:-1]
+        cleaned = re.sub(r"[\u20b9$\u20ac\u00a3,%\s]", "", raw)
         try:
-            cleaned = format(Decimal(cleaned).normalize(), "f")
+            cleaned = format((Decimal(cleaned) * mult).normalize(), "f")
         except InvalidOperation:
-            pass
+            continue
         if cleaned:
-            numbers.add(cleaned)
+            numbers.add(cleaned + ("%" if "%" in match else ""))
+    for n in re.findall(r"(\d[\d,]*(?:\.\d+)?)\s*percent\b", text, re.I):
+        plain = format(Decimal(n.replace(",", "")).normalize(), "f")
+        numbers.discard(plain)
+        numbers.add(plain + "%")
     return numbers
+
+
+def extract_currencies(text: str) -> set[str]:
+    return {_CURRENCY[c] for c in text if c in _CURRENCY}
+
+
+def extract_links(text: str) -> set[str]:
+    links = {m.lower().rstrip(".") for m in _EMAIL_RE.findall(text)}
+    links |= {m.lower().rstrip(".") for m in _URL_RE.findall(text)}
+    return links
 
 
 _MONTH_NUM = {m: i + 1 for i, m in enumerate(
@@ -170,24 +194,29 @@ def extract_dates(text: str) -> set[str]:
         dates.add(f"{y}-{_MONTH_NUM[mon]:02d}-{int(d):02d}")
     for mon, d, y in re.findall(rf"\b({_MONTHS})\s+(\d{{1,2}}),?\s+(\d{{4}})\b", low):
         dates.add(f"{y}-{_MONTH_NUM[mon]:02d}-{int(d):02d}")
-    dates.update(re.findall(r"\b\d{4}-\d{2}-\d{2}\b", low))
+    for y, m, d in re.findall(r"\b(\d{4})-(\d{2})-(\d{2})\b", low):
+        try:
+            from datetime import date as _date
+            _date(int(y), int(m), int(d)); dates.add(f"{y}-{m}-{d}")
+        except ValueError:
+            dates.add(f"invalid:{y}-{m}-{d}")
     for d, m, y in re.findall(r"\b(\d{1,2})/(\d{1,2})/(\d{4})\b", low):
         dates.add(f"{y}-{int(m):02d}-{int(d):02d}")
     return dates
 
 
 def extract_names(text: str) -> set[str]:
-    """Proper names in a claim, skipping the sentence-initial word.
-
-    The first word of a sentence is capitalised whether or not it is a
-    name, so it is only treated as a name if it continues into a
-    multi-word capitalised sequence (e.g. "Meera Nair founded ...").
-    """
+    """Proper names in a claim. Sentence-initial names are checked too
+    ("Priya founded ..."); only known starters, stopwords, synonym
+    words and month names are exempt."""
     names = set()
     for match in _NAME_RE.finditer(text):
         name = match.group(0)
-        if match.start() == 0 and " " not in name and name.lower() in _STARTERS or name.lower() in SYNONYMS or name.lower() in STOPWORDS:
+        words = [w for w in name.lower().split() if w not in _MONTH_WORDS]
+        if not words or all(w in _STARTERS or w in SYNONYMS or w in STOPWORDS
+                            for w in words):
             continue
+        name = " ".join(words)
         if name.lower() in {"i"}:
             continue
         names.add(name.lower())
@@ -202,6 +231,10 @@ def check_claim(claim: str, source: str, source_tokens: set[str]) -> ClaimResult
         reasons.append(f"number '{number}' is not in the source")
     for date in sorted(extract_dates(claim) - extract_dates(source)):
         reasons.append(f"date '{date}' is not in the source")
+    for cur in sorted(extract_currencies(claim) - extract_currencies(source)):
+        reasons.append(f"currency '{cur}' is not in the source")
+    for link in sorted(extract_links(claim) - extract_links(source)):
+        reasons.append(f"link/email '{link}' is not in the source")
     source_lower = source.lower()
     for name in sorted(extract_names(claim)):
         if not re.search(rf"\b{re.escape(name)}\b", source_lower):
