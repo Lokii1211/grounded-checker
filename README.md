@@ -1,2 +1,132 @@
-# grounded-checker
-Grounded or not: small tested checker for AI answers against source text
+# Grounded or not — a grounded-answer checker
+
+Given a **source text** and a **model answer**, this tool decides whether
+every claim in the answer is supported by the source. It returns a verdict
+(`grounded` / `not_grounded` / `insufficient_source`) and quotes the
+unsupported claims with the reason each one failed.
+
+It is deliberately small: no API keys, no network calls, no dependencies
+beyond the Python standard library. The point is that every decision it
+makes can be explained line by line.
+
+## Why I built it this way
+I build AI systems and sell them. I test model output because in sales, one wrong claim loses the customer. I don't trust model output — I test it, I know where it breaks, and I review generated code like my own. That is why this checker is small, tested, and honest about its limits instead of a long feature list.
+
+## How to run
+
+```bash
+# Demo: four cases (grounded, changed number, added detail, known failure)
+python3 examples.py
+
+# Check your own source/answer pair
+python3 grounded_checker.py \
+  --source "PostPilot costs ₹1,999 per month." \
+  --answer "PostPilot costs ₹3,500 per month."
+
+# Tests
+python3 -m unittest -v
+```
+
+Example output for the changed-number case:
+
+```json
+{
+  "verdict": "not_grounded",
+  "grounded": false,
+  "unsupported_claims": [
+    {
+      "claim": "PostPilot costs ₹3,500 per month",
+      "reasons": ["number '3500' is not in the source"],
+      "overlap": 1.0
+    }
+  ],
+  "claims_checked": 1
+}
+```
+
+Note the `overlap: 1.0` — the sentence overlaps the source perfectly
+except for the number. That is exactly why the deterministic checks run
+first and cannot be overridden by the semantic score.
+
+## How it decides
+
+```
+answer ──► split into claims (sentences)
+              │
+              ├─► deterministic checks (must match source exactly)
+              │     • every number  (₹1,999 in source ≠ ₹3,500 in answer)
+              │     • every date
+              │     • every proper name
+              │
+              └─► semantic check
+                    content-word overlap between claim and source,
+                    with a small explicit synonym map (drafts→writes,
+                    sends→emails, monthly→month) and light stemming,
+                    so a genuine paraphrase passes but an added detail
+                    ("free mobile app for iPhone users") does not.
+                    Threshold: 60% of content words must appear.
+```
+
+An empty source always returns `insufficient_source` — the checker never
+calls an answer grounded against nothing.
+
+An LLM could replace the overlap step for the semantic part. I kept it
+deterministic here so the tests run offline and every flag is auditable;
+the number/date/name checks should stay deterministic either way, because
+those are the failures overlap-style scoring misses.
+
+## Where it breaks
+
+Honest limits, in roughly the order I would hit them in production:
+
+1. **Negation.** "PostPilot does not email posts for approval" against a
+   source saying it does passes the overlap check — the words all match.
+   I kept this as a runnable known-failure test
+   (`test_negation_is_a_known_limitation`, marked `expectedFailure`) and
+   demo case 4 in `examples.py`, instead of hiding it. Negation needs
+   sentence-level comparison, not bag-of-words.
+2. **Multi-hop inference.** If the source says "founded in 2026" and
+   "three years later it expanded", the answer "expanded in 2029" is a
+   correct inference my checker flags, because 2029 is not in the source.
+   Strict grounding and correct inference are different targets; I chose
+   strict, and a real deployment should decide this explicitly.
+3. **Synonyms I did not list.** The synonym map is small and manual.
+   "Authored" for "wrote", or domain terms, will false-flag until added.
+   This is the first thing an embedding/LLM semantic step would fix.
+4. **Claims needing outside knowledge.** "Bengaluru is in Karnataka" is
+   true but unsupported by the source; my checker flags it. That is
+   correct for grounding, wrong if the product wants fact-checking.
+5. **Very long sources.** Overlap against a whole document gets weaker as
+   the document grows — unrelated sections supply matching words. The fix
+   is checking each claim against the best-matching source passage, not
+   the full text.
+6. **Numbers in words.** "Three thousand rupees" vs "₹3,000" are not
+   matched. Same for relative dates ("next month").
+
+## What I'd do next
+
+1. **Claim-level citations** — return the exact source span supporting
+   each claim, so a human can verify in seconds.
+2. **An eval set of ~50 labelled cases** (grounded / changed fact /
+   added detail / paraphrase / negation) and tune the 60% threshold
+   against it instead of choosing it by feel.
+3. **An LLM semantic step behind the deterministic checks**, with the
+   eval set above measuring whether it actually beats overlap before
+   trusting it.
+
+## AI-use note
+
+I used AI assistance to draft this, then reviewed and tested it line by
+line before keeping any of it. Two things the first draft got wrong that
+my tests caught:
+
+- The first version relied on word overlap for everything, so
+  "₹3,500 per month" passed against a "₹1,999" source — every other word
+  matched. That is why numbers/dates/names are now checked
+  deterministically before the semantic score
+  (`test_changed_number_is_flagged`).
+- The name extractor initially flagged the first word of every sentence
+  as an unknown proper name ("For ₹1,999 monthly, ..." → name "for"),
+  which false-flagged a correct paraphrase. Sentence-initial words are
+  now only treated as names inside a multi-word capitalised sequence
+  (`test_paraphrase_passes`).
