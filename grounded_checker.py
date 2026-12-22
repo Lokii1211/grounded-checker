@@ -23,6 +23,7 @@ import argparse
 import json
 import re
 from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation
 
 # Words that carry no factual content for overlap purposes.
 STOPWORDS = {
@@ -56,6 +57,17 @@ SYNONYMS = {
 # A claim passes the semantic check if at least this fraction of its
 # content words appear (after synonym/stem normalisation) in the source.
 OVERLAP_THRESHOLD = 0.60
+
+# Meaning-flip cues overlap cannot see. If a claim flips polarity or swaps
+# an antonym the source does not support, flag it (scope limits in README).
+_NEGATIONS = {"not", "no", "never", "without", "cannot", "can't", "doesn't",
+              "don't", "isn't", "aren't", "won't", "no longer"}
+_ANTONYMS = [("before", "after"), ("more", "less"), ("increase", "decrease"),
+             ("increases", "decreases"), ("higher", "lower"), ("free", "paid"),
+             ("always", "never"), ("all", "none"), ("first", "last")]
+# Sentence-initial words that are capitalised by position, not names.
+_STARTERS = {"for", "the", "a", "an", "it", "this", "that", "in", "on", "at",
+             "with", "by", "as", "if", "when", "monthly", "yearly", "however"}
 
 _MONTHS = (
     "january|february|march|april|may|june|july|august|september|"
@@ -106,7 +118,9 @@ class CheckResult:
 
 def split_claims(answer: str) -> list[str]:
     """Split an answer into sentence-sized claims."""
-    parts = re.split(r"(?<=[.!?])\s+|;\s*", answer.strip())
+    protected = re.sub(r"(\d)\.(\d)", r"\1<dot>\2", answer.strip())
+    protected = re.sub(r"\b(Mr|Mrs|Ms|Dr|St)\.\s", r"\1<dot> ", protected)
+    parts = [x.replace("<dot>", ".") for x in re.split(r"(?<=[.!?])\s+|;\s*", protected)]
     return [p.strip(" .") for p in parts if p and p.strip(" .")]
 
 
@@ -131,19 +145,34 @@ def content_tokens(text: str) -> set[str]:
 def extract_numbers(text: str) -> set[str]:
     numbers = set()
     for match in _NUMBER_RE.findall(text):
-        cleaned = match.replace("₹", "").replace(",", "").strip()
-        if cleaned.endswith(".0"):
-            cleaned = cleaned[:-2]
+        cleaned = match.replace("₹", "").replace(",", "").replace("%", "").strip()
+        try:
+            cleaned = format(Decimal(cleaned).normalize(), "f")
+        except InvalidOperation:
+            pass
         if cleaned:
             numbers.add(cleaned)
     return numbers
 
 
+_MONTH_NUM = {m: i + 1 for i, m in enumerate(
+    ["january", "february", "march", "april", "may", "june", "july",
+     "august", "september", "october", "november", "december"])}
+_MONTH_NUM.update({m[:3]: n for m, n in list(_MONTH_NUM.items())})
+_MONTH_NUM["sept"] = 9
+
 def extract_dates(text: str) -> set[str]:
+    """Normalise every date format to ISO, so '21 December 2026' and
+    'December 21, 2026' are the same date, not a false flag."""
     dates = set()
-    for pattern in _DATE_PATTERNS:
-        for match in pattern.findall(text):
-            dates.add(re.sub(r"\s+", " ", match.lower().replace(",", "")).strip())
+    low = text.lower()
+    for d, mon, y in re.findall(rf"\b(\d{{1,2}})\s+({_MONTHS})\s+(\d{{4}})\b", low):
+        dates.add(f"{y}-{_MONTH_NUM[mon]:02d}-{int(d):02d}")
+    for mon, d, y in re.findall(rf"\b({_MONTHS})\s+(\d{{1,2}}),?\s+(\d{{4}})\b", low):
+        dates.add(f"{y}-{_MONTH_NUM[mon]:02d}-{int(d):02d}")
+    dates.update(re.findall(r"\b\d{4}-\d{2}-\d{2}\b", low))
+    for d, m, y in re.findall(r"\b(\d{1,2})/(\d{1,2})/(\d{4})\b", low):
+        dates.add(f"{y}-{int(m):02d}-{int(d):02d}")
     return dates
 
 
@@ -157,7 +186,7 @@ def extract_names(text: str) -> set[str]:
     names = set()
     for match in _NAME_RE.finditer(text):
         name = match.group(0)
-        if match.start() == 0 and " " not in name:
+        if match.start() == 0 and " " not in name and name.lower() in _STARTERS or name.lower() in SYNONYMS or name.lower() in STOPWORDS:
             continue
         if name.lower() in {"i"}:
             continue
@@ -175,8 +204,18 @@ def check_claim(claim: str, source: str, source_tokens: set[str]) -> ClaimResult
         reasons.append(f"date '{date}' is not in the source")
     source_lower = source.lower()
     for name in sorted(extract_names(claim)):
-        if name not in source_lower:
+        if not re.search(rf"\b{re.escape(name)}\b", source_lower):
             reasons.append(f"name '{name}' is not in the source")
+
+    # 1b. Meaning flips: negation / antonym swap with matching words.
+    claim_words = set(_WORD_RE.findall(claim.lower()))
+    source_words = set(_WORD_RE.findall(source_lower))
+    if (claim_words & _NEGATIONS) and not (source_words & _NEGATIONS):
+        reasons.append("claim negates something the source does not negate")
+    for a, b in _ANTONYMS:
+        for used, opposite in ((a, b), (b, a)):
+            if used in claim_words and used not in source_words and opposite in source_words:
+                reasons.append(f"claim says '{used}' but the source says '{opposite}'")
 
     # 2. Semantic check: content-word overlap with the source.
     claim_tokens = content_tokens(claim)
@@ -207,7 +246,7 @@ def check_grounded(source: str, answer: str) -> CheckResult:
         ]
         return CheckResult("insufficient_source", False, results)
     if not claims:
-        return CheckResult("insufficient_source", False, [])
+        return CheckResult("no_claims", False, [])
 
     source_tokens = content_tokens(source)
     results = [check_claim(c, source, source_tokens) for c in claims]
