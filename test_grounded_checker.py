@@ -148,5 +148,15 @@ class TestGroundedChecker(unittest.TestCase):
         self.assertTrue(check_grounded("Price is 100000 rupees.",
                                        "Price is 1 lakh rupees.").grounded)
 
+    def test_currency_written_as_word_matches_symbol(self):
+        self.assertTrue(check_grounded("Price is Rs. 999 per month.",
+                                       "Price is ₹999 per month.").grounded)
+        self.assertFalse(check_grounded("Price is Rs. 999 per month.",
+                                        "Price is $999 per month.").grounded)
+
+    def test_number_word_above_ten_is_checked(self):
+        self.assertFalse(check_grounded("Discount is 20% today.",
+                                        "Discount is thirty percent today.").grounded)
+
 if __name__ == "__main__":
     unittest.main()
