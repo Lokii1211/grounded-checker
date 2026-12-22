@@ -1,64 +1,64 @@
-# Grounded or not — a grounded-answer checker
+# Grounded or not
 
-Given a **source text** and a **model answer**, this tool decides whether
-every claim in the answer is supported by the source. It returns a verdict
-(`grounded` / `not_grounded` / `insufficient_source` / `no_claims`) and quotes the
-unsupported claims with the reason each one failed.
+Give it a source text and a model answer. It checks whether the answer
+actually sticks to the source, claim by claim, and tells you which claims
+don't hold up and why.
 
-It is deliberately small: no API keys, no network calls, no dependencies
-beyond the Python standard library. The point is that every decision it
-makes can be explained line by line.
+No API key, no network call, nothing to install. Python standard library
+only. I wanted every flag it raises to be something I can point at in the
+code and explain, not a score I have to take on faith.
 
 ## Why I built it this way
 
-I build AI systems and I sell them — so I live on both sides of a wrong
-claim. As a builder, a hallucinated number is a bug. As a seller, one
-wrong claim in front of a customer loses the deal and the trust behind
-it. That is why I don't trust model output: I test it before I ship it,
-I know where my own solution breaks, and I review generated code as
-carefully as my own. This checker is that habit in code — small enough
-to explain line by line, tested on the failures that actually hurt
-(changed numbers, invented names, added details, flipped meanings), and
-honest about what it still misses instead of hiding behind a feature
-list. That is how I would build for your customers too.
+I build AI systems and I also sell them, which means a wrong claim costs
+me twice. In code it's a bug. In front of a customer it's the deal, and
+the trust that came with it. So I don't trust model output by default. I
+test it, I look for where it breaks, and I read generated code the same
+way I'd read my own.
 
+That habit is most of what this tool is. The checks that matter most
+(numbers, dates, names, prices) are plain deterministic comparisons,
+because those are exactly the failures a similarity score waves through.
+"Costs ₹3,500 a month" looks almost identical to "costs ₹1,999 a month"
+if you're only measuring word overlap. A customer would notice the
+difference. The checker should too.
 
-## Why this matters for ID8NXT
+## Where this fits at ID8NXT
 
-ID8NXT is an AI-first go-to-market studio building for technology
-platforms and enterprises across India and APAC — clients named in the
-role post include AWS, Google, GitHub, Salesforce and Adobe, with
-developer programs through ID8DevHub and GenAI content through ID8Films.
-In that world a grounded checker is not an academic exercise: AI-generated
-campaign, developer and product content goes out under a client's brand,
-so one invented price, date, feature or "free forever" promise is a
-brand-trust failure, not just a model bug. That is why this checker
-treats numbers, dates, names, links, currency and promise words as
-deterministic must-match checks, and why I built it to be auditable:
-zero API cost, no network latency, no failure mode where the checker
-itself hallucinates — the cost / latency / failure-handling trade-off
-made explicit. The next step is the same one your role describes:
-wrap this in an eval set from real client content, measure where it
-false-flags, and only then add an LLM semantic step if the evals prove
-it beats the deterministic baseline.
+Your team builds AI-first go-to-market work for tech platforms and
+enterprises across India and APAC, with clients like AWS, Google,
+GitHub, Salesforce and Adobe, developer programs through ID8DevHub and
+GenAI content through ID8Films. In that setting, generated content goes
+out under a client's name. An invented price, a wrong date, a "free
+forever" promise nobody approved: that's not a model quirk, that's a
+brand problem, and it lands on the client relationship.
 
-## How to run
+This is the kind of guardrail I'd want in front of that content. It's
+also a fair sample of how I work on LLM apps more generally, whether
+that's a RAG pipeline answering from client documents or an agent
+drafting campaign copy: build the smallest version that works, write
+evaluations before trusting it, and be explicit about cost, latency and
+failure handling instead of bolting them on later. Here the trade-off
+was easy. Deterministic checks cost nothing per call, add no latency
+worth measuring, and can't hallucinate a verdict of their own. If an LLM
+semantic step earns its place later, the eval set should be what proves
+it, measured against this baseline. Prototype to production, in that
+order.
+
+## Running it
 
 ```bash
-# Python 3.9+, standard library only. On Windows use `python` if `python3` is not on PATH.
-# Demo: four cases (grounded, changed number, added detail, negation flip)
+# Python 3.9+. On Windows, use `python` if `python3` isn't on PATH.
 python3 examples.py
 
-# Check your own source/answer pair
 python3 grounded_checker.py \
   --source "PostPilot costs ₹1,999 per month." \
   --answer "PostPilot costs ₹3,500 per month."
 
-# Tests
 python3 -m unittest -v
 ```
 
-Example output for the changed-number case:
+The changed-number case comes back like this:
 
 ```json
 {
@@ -75,110 +75,122 @@ Example output for the changed-number case:
 }
 ```
 
-Note the `overlap: 1.0` — the sentence overlaps the source perfectly
-except for the number. That is exactly why the deterministic checks run
-first and cannot be overridden by the semantic score.
+Look at that overlap: 1.0. The sentence matches the source perfectly
+except for the one thing that matters. That's the whole argument for
+running the deterministic checks first and never letting the semantic
+score overrule them.
+
+Verdicts are `grounded`, `not_grounded`, `insufficient_source` (empty
+source; it will never call an answer grounded against nothing) and
+`no_claims` (empty answer).
 
 ## How it decides
 
 ```
-answer ──► split into claims (sentences)
-              │
-              ├─► deterministic checks (must match source exactly)
-              │     • every number  (₹1,999 in source ≠ ₹3,500 in answer)
-              │     • every date, proper name, currency, link/email
-              │     • negation / antonym flips, promise words
-              │       ("free forever"), qualifiers ("only", "up to")
-              │
-              └─► semantic check
-                    content-word overlap between claim and source,
-                    with a small explicit synonym map (drafts→writes,
-                    sends→emails, monthly→month) and light stemming,
-                    so a genuine paraphrase passes but an added detail
-                    ("free mobile app for iPhone users") does not.
-                    Threshold: 60% of content words must appear.
+answer -> split into claims (sentences)
+             |
+             +-> must-match checks against the source
+             |     numbers, dates, proper names, currency,
+             |     links and emails, negation and antonym flips,
+             |     promise words ("free forever"),
+             |     qualifiers ("only", "up to", "more than")
+             |
+             +-> overlap check
+                   content words in the claim vs the source, with a
+                   small synonym map (drafts -> writes, sends ->
+                   emails, monthly -> month) and light stemming.
+                   60% of content words need to appear.
 ```
 
-An empty source always returns `insufficient_source` — the checker never
-calls an answer grounded against nothing.
+Formats get normalised before comparison, so ₹1,999, Rs. 1999 and
+1999.00 are the same number, 1 lakh is 100000, and "21 December 2026"
+matches "December 21, 2026". Percent stays distinct though: 10 users is
+not 10% of users, and the checker treats it that way.
 
-An LLM could replace the overlap step for the semantic part. I kept it
-deterministic here so the tests run offline and every flag is auditable;
-the number/date/name checks should stay deterministic either way, because
-those are the failures overlap-style scoring misses.
+Could an LLM replace the overlap step? Probably, and for paraphrases it
+would do better. I kept it deterministic here so the tests run offline
+and every decision stays auditable. The must-match checks should stay
+deterministic either way.
 
 ## Where it breaks
 
-Honest limits, in roughly the order I would hit them in production:
+Things I know it gets wrong, roughly in the order I'd expect to hit
+them:
 
-1. **Negation scope.** A simple flip is now caught deterministically
-   ("does not email" against a source with no negation, and antonym
-   swaps like before/after — `test_negation_is_flagged`,
-   `test_antonym_swap_is_flagged`). What still breaks: scoped negation
-   ("not free, but discounted"), double negatives, and a source that
-   negates one claim while the answer negates a different one. That
-   needs sentence-level comparison, not cue words.
-2. **Multi-hop inference.** If the source says "founded in 2026" and
-   "three years later it expanded", the answer "expanded in 2029" is a
-   correct inference my checker flags, because 2029 is not in the source.
-   Strict grounding and correct inference are different targets; I chose
-   strict, and a real deployment should decide this explicitly.
-3. **Synonyms I did not list.** The synonym map is small and manual.
-   "Authored" for "wrote", or domain terms, will false-flag until added.
-   This is the first thing an embedding/LLM semantic step would fix.
-4. **Claims needing outside knowledge.** "Bengaluru is in Karnataka" is
-   true but unsupported by the source; my checker flags it. That is
-   correct for grounding, wrong if the product wants fact-checking.
-5. **Very long sources.** Overlap against a whole document gets weaker as
-   the document grows — unrelated sections supply matching words. The fix
-   is checking each claim against the best-matching source passage, not
-   the full text.
-6. **Word order / roles.** "Meera hired Priya" vs "Priya hired Meera",
-   and a swapped range ("10 to 20" vs "20 to 10"), pass — overlap has no
-   notion of who did what to whom. That needs claim-level semantic
-   comparison against the best-matching source sentence.
-7. **Numbers in words.** One–ten are matched ("five posts" = 5), but
-   "three thousand rupees" vs "₹3,000" are not. Same for relative dates ("next month"), ambiguous slash
-   dates (03/04/2026 is read as 3 April, Indian format), and accented
-   names ("José" vs "Jose" false-flags; unicode normalisation is the fix).
+1. **Negation scope.** A straight flip is caught ("does not email"
+   against a source with no negation, before/after swaps). Scoped
+   negation isn't: "not free, but discounted" will confuse it, and so
+   will a source that negates one claim while the answer negates a
+   different one. Fixing that means comparing sentences properly, not
+   hunting for cue words.
+2. **Inference.** Source says "founded in 2026" and "expanded three
+   years later", answer says "expanded in 2029". Correct reasoning, and
+   my checker flags it because 2029 never appears in the source. Strict
+   grounding and correct inference are different targets. I picked
+   strict; a real deployment should make that call on purpose.
+3. **Synonyms I didn't list.** The map is small and manual. "Authored"
+   for "wrote" false-flags until someone adds it. This is the first
+   thing an embedding or LLM step would fix.
+4. **True but unsupported.** "Bengaluru is in Karnataka" gets flagged if
+   the source doesn't say so. Right for grounding, wrong if what you
+   actually wanted was fact-checking.
+5. **Long sources.** Overlap against a whole document weakens as the
+   document grows, because unrelated sections supply matching words.
+   Each claim should be checked against its best-matching passage
+   instead. For RAG answers that's the natural unit anyway: the
+   retrieved chunk.
+6. **Who did what.** "Meera hired Priya" and "Priya hired Meera" both
+   pass. So does a swapped range, 10 to 20 vs 20 to 10. Overlap has no
+   sense of roles.
+7. **Numbers written out.** One to a hundred in words are matched
+   ("five posts" is 5, "thirty percent" is checked against 30%).
+   "Three thousand rupees" against ₹3,000 is not. Neither are relative
+   dates like "next month", and slash dates are read the Indian way,
+   so 03/04/2026 is 3 April. Accented names false-flag too: José is not
+   Jose yet. Unicode normalisation fixes that one.
 
 ## What I'd do next
 
-1. **Claim-level citations** — return the exact source span supporting
-   each claim, so a human can verify in seconds.
-2. **An eval set of ~50 labelled cases** (grounded / changed fact /
-   added detail / paraphrase / negation) and tune the 60% threshold
-   against it instead of choosing it by feel.
-3. **An LLM semantic step behind the deterministic checks**, with the
-   eval set above measuring whether it actually beats overlap before
-   trusting it.
+First, citations: return the exact source span behind each claim so a
+person can verify a flag in seconds instead of re-reading the document.
+Then an eval set, around 50 labelled cases across grounded, changed
+fact, added detail, paraphrase and negation, and tune that 60%
+threshold against real cases instead of feel. Only after that would I
+try an LLM semantic step, and only keep it if the evals show it beating
+overlap. Adding a model call before measuring the baseline is how you
+end up paying latency and cost for a worse checker.
 
-## AI-use note
+## A note on how this was built
 
-I used AI assistance to draft this, then reviewed and tested it line by
-line before keeping any of it. Two things the first draft got wrong that
-my tests caught:
+I used AI assistance to draft this, then went through it line by line
+and kept only what I could defend. The review earned its keep. A few
+things my own tests caught before this was fit to submit:
 
-- The first version relied on word overlap for everything, so
-  "₹3,500 per month" passed against a "₹1,999" source — every other word
-  matched. That is why numbers/dates/names are now checked
-  deterministically before the semantic score
-  (`test_changed_number_is_flagged`).
-- A second adversarial pass caught more: "10%" passed against "10 users"
-  (the % was being stripped), "$100" passed against "₹100" (currency
-  symbols were ignored), and a changed link (example.com → example.org)
-  passed on overlap. Percent, currency and links/emails are now
-  deterministic checks too, each with a regression test.
-- Auditing my own draft before submitting caught more: a sentence-initial
-  invented name ("Priya founded...") was skipped as capitalisation, the
-  same date in a different format false-flagged, and "1999.00" did not
-  match "₹1,999". Each now has a regression test.
-- The name extractor initially flagged the first word of every sentence
-  as an unknown proper name ("For ₹1,999 monthly, ..." → name "for"),
-  which false-flagged a correct paraphrase. Known sentence starters are
-  now exempt, while a sentence-initial invented name is still caught
-  (`test_paraphrase_passes`, `test_sentence_initial_invented_name_is_flagged`).
-- A later pass probed meaning-changing qualifiers: "only", "up to 50%",
-  "5 pm" against "5 am", and "-5" against "5" all passed on overlap.
-  They are now deterministic must-match checks, and Indian units are
-  normalised ("1 lakh" = 100000) so a correct claim does not false-flag.
+The first version leaned on word overlap for everything, so ₹3,500
+passed against a ₹1,999 source. Every other word matched. That's why
+numbers, dates and names moved to deterministic checks.
+
+Later passes kept finding the same family of bug. "10%" passed against
+"10 users" because the % was being stripped. "$100" passed against
+"₹100" because currency symbols were ignored. A changed link,
+example.com to example.org, sailed through on overlap. Each one is now
+a must-match check with a regression test.
+
+Some bugs ran the other way and false-flagged correct answers, which
+matters just as much if people are going to trust the tool. The same
+date in a different format failed. "1999.00" didn't match "₹1,999".
+"Rs. 999" didn't match "₹999". And the name extractor once flagged the
+first word of every sentence as an unknown proper name, so a correct
+paraphrase starting "For ₹1,999 monthly..." failed on the name "for".
+Sentence starters are exempt now, but a genuinely invented name at the
+start of a sentence ("Priya founded...") is still caught.
+
+The last round was about words that quietly change meaning: "only",
+"up to 50%", "more than 100", "5 pm" against "5 am", "-5" against "5",
+"thirty percent" against a 20% source. All of them passed on overlap.
+All of them are checked now.
+
+27 tests, all passing, and the limits above are the ones I couldn't
+fix without making the tool bigger than the problem. I'd rather hand
+you a small checker with known edges than a long feature list I
+haven't verified.
