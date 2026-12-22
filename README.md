@@ -113,7 +113,9 @@ Honest limits, in roughly the order I would hit them in production:
    is checking each claim against the best-matching source passage, not
    the full text.
 6. **Numbers in words.** "Three thousand rupees" vs "₹3,000" are not
-   matched. Same for relative dates ("next month").
+   matched. Same for relative dates ("next month"), ambiguous slash
+   dates (03/04/2026 is read as 3 April, Indian format), and accented
+   names ("José" vs "Jose" false-flags; unicode normalisation is the fix).
 
 ## What I'd do next
 
@@ -137,6 +139,11 @@ my tests caught:
   matched. That is why numbers/dates/names are now checked
   deterministically before the semantic score
   (`test_changed_number_is_flagged`).
+- A second adversarial pass caught more: "10%" passed against "10 users"
+  (the % was being stripped), "$100" passed against "₹100" (currency
+  symbols were ignored), and a changed link (example.com → example.org)
+  passed on overlap. Percent, currency and links/emails are now
+  deterministic checks too, each with a regression test.
 - Auditing my own draft before submitting caught more: a sentence-initial
   invented name ("Priya founded...") was skipped as capitalisation, the
   same date in a different format false-flagged, and "1999.00" did not
