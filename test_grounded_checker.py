@@ -1,0 +1,89 @@
+"""Tests for the grounded-answer checker. Run: python3 -m unittest -v"""
+
+import unittest
+
+from grounded_checker import check_grounded
+
+SOURCE = (
+    "PostPilot costs ₹1,999 per month. It writes LinkedIn posts in the "
+    "customer's voice and emails them for approval. Meera Nair founded "
+    "PostPilot in Bengaluru in 2026."
+)
+
+
+class TestGroundedChecker(unittest.TestCase):
+    def test_fully_grounded_answer_passes(self):
+        answer = (
+            "PostPilot costs ₹1,999 per month and writes LinkedIn posts in "
+            "the customer's voice."
+        )
+        result = check_grounded(SOURCE, answer)
+        self.assertTrue(result.grounded, result.to_dict())
+        self.assertEqual(result.unsupported_claims, [])
+
+    def test_changed_number_is_flagged(self):
+        # Token overlap alone would pass this: only the number changed.
+        # The deterministic number check must catch it.
+        answer = "PostPilot costs ₹3,500 per month."
+        result = check_grounded(SOURCE, answer)
+        self.assertFalse(result.grounded)
+        self.assertEqual(len(result.unsupported_claims), 1)
+        self.assertIn("3500", result.unsupported_claims[0].reasons[0])
+
+    def test_added_unsupported_detail_is_flagged(self):
+        answer = (
+            "PostPilot costs ₹1,999 per month. "
+            "PostPilot also offers a free mobile app for iPhone users."
+        )
+        result = check_grounded(SOURCE, answer)
+        self.assertFalse(result.grounded)
+        flagged = [c.claim for c in result.unsupported_claims]
+        self.assertEqual(len(flagged), 1)
+        self.assertIn("mobile app", flagged[0])
+
+    def test_paraphrase_passes(self):
+        # Same facts, different words: must not false-flag.
+        answer = (
+            "For ₹1,999 monthly, PostPilot drafts LinkedIn posts in your "
+            "voice and sends them by email for approval."
+        )
+        result = check_grounded(SOURCE, answer)
+        self.assertTrue(result.grounded, result.to_dict())
+
+    def test_empty_source_never_says_grounded(self):
+        result = check_grounded("", "PostPilot costs ₹1,999 per month.")
+        self.assertFalse(result.grounded)
+        self.assertEqual(result.verdict, "insufficient_source")
+
+    def test_invented_name_is_flagged(self):
+        answer = "PostPilot was founded by Priya Sharma in Bengaluru."
+        result = check_grounded(SOURCE, answer)
+        self.assertFalse(result.grounded)
+        reasons = " ".join(result.unsupported_claims[0].reasons)
+        self.assertIn("priya sharma", reasons)
+
+    def test_changed_date_is_flagged(self):
+        source = "The plan renews on 21 December 2026."
+        answer = "The plan renews on 25 December 2026."
+        result = check_grounded(source, answer)
+        self.assertFalse(result.grounded)
+
+    def test_number_formatting_variants_pass(self):
+        # ₹1,999 in the source, 1999 in the answer: same number.
+        answer = "PostPilot costs 1999 per month."
+        result = check_grounded(SOURCE, answer)
+        self.assertTrue(result.grounded, result.to_dict())
+
+    @unittest.expectedFailure
+    def test_negation_is_a_known_limitation(self):
+        # KNOWN FAILURE, kept on purpose: the source says PostPilot emails
+        # posts for approval; this answer says the opposite with almost the
+        # same words, so overlap passes it. Bag-of-words cannot see "does
+        # not". This is the first case an eval set + semantic step must fix.
+        answer = "PostPilot does not email posts for approval."
+        result = check_grounded(SOURCE, answer)
+        self.assertFalse(result.grounded)
+
+
+if __name__ == "__main__":
+    unittest.main()
