@@ -22,6 +22,26 @@ to explain line by line, tested on the failures that actually hurt
 honest about what it still misses instead of hiding behind a feature
 list. That is how I would build for your customers too.
 
+
+## Why this matters for ID8NXT
+
+ID8NXT is an AI-first go-to-market studio building for technology
+platforms and enterprises across India and APAC — clients named in the
+role post include AWS, Google, GitHub, Salesforce and Adobe, with
+developer programs through ID8DevHub and GenAI content through ID8Films.
+In that world a grounded checker is not an academic exercise: AI-generated
+campaign, developer and product content goes out under a client's brand,
+so one invented price, date, feature or "free forever" promise is a
+brand-trust failure, not just a model bug. That is why this checker
+treats numbers, dates, names, links, currency and promise words as
+deterministic must-match checks, and why I built it to be auditable:
+zero API cost, no network latency, no failure mode where the checker
+itself hallucinates — the cost / latency / failure-handling trade-off
+made explicit. The next step is the same one your role describes:
+wrap this in an eval set from real client content, measure where it
+false-flags, and only then add an LLM semantic step if the evals prove
+it beats the deterministic baseline.
+
 ## How to run
 
 ```bash
@@ -112,8 +132,8 @@ Honest limits, in roughly the order I would hit them in production:
    the document grows — unrelated sections supply matching words. The fix
    is checking each claim against the best-matching source passage, not
    the full text.
-6. **Numbers in words.** "Three thousand rupees" vs "₹3,000" are not
-   matched. Same for relative dates ("next month"), ambiguous slash
+6. **Numbers in words.** One–ten are matched ("five posts" = 5), but
+   "three thousand rupees" vs "₹3,000" are not. Same for relative dates ("next month"), ambiguous slash
    dates (03/04/2026 is read as 3 April, Indian format), and accented
    names ("José" vs "Jose" false-flags; unicode normalisation is the fix).
 
