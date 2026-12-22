@@ -1,5 +1,5 @@
 """Four demo cases: grounded, changed number, added unsupported detail,
-and one known failure (negation) the checker honestly misses.
+and a negation flip with almost identical words.
 
 Run: python3 examples.py
 """
@@ -21,7 +21,7 @@ CASES = [
      "PostPilot costs ₹3,500 per month."),
     ("3. Added unsupported detail",
      "PostPilot costs ₹1,999 per month. PostPilot also offers a free mobile app for iPhone users."),
-    ("4. KNOWN FAILURE — negation (checker misses this, see README)",
+    ("4. Negation flip (same words, opposite meaning)",
      "PostPilot does not email posts for approval."),
 ]
 
