@@ -70,6 +70,13 @@ _NEGATIONS = {"not", "no", "never", "without", "cannot", "can't", "doesn't",
 _ANTONYMS = [("before", "after"), ("more", "less"), ("increase", "decrease"),
              ("increases", "decreases"), ("higher", "lower"), ("free", "paid"),
              ("always", "never"), ("all", "none"), ("first", "last")]
+# High-risk marketing claims: in client-facing GTM content these words
+# create a promise. If the source does not make that promise, flag it
+# even when overall overlap is high ("costs X and is free forever").
+_PROMISE_WORDS = {"free","forever","unlimited","guaranteed","guarantee",
+                  "always","never","best","fastest","cheapest","lifetime"}
+_NUMBER_WORDS = {"one":"1","two":"2","three":"3","four":"4","five":"5",
+                 "six":"6","seven":"7","eight":"8","nine":"9","ten":"10"}
 # Sentence-initial words that are capitalised by position, not names.
 _STARTERS = {"for", "the", "a", "an", "it", "this", "that", "in", "on", "at",
              "with", "by", "as", "if", "when", "monthly", "yearly", "however"}
@@ -245,6 +252,11 @@ def check_claim(claim: str, source: str, source_tokens: set[str]) -> ClaimResult
     source_words = set(_WORD_RE.findall(source_lower))
     if (claim_words & _NEGATIONS) and not (source_words & _NEGATIONS):
         reasons.append("claim negates something the source does not negate")
+    for w in sorted((claim_words & _PROMISE_WORDS) - source_words):
+        reasons.append(f"unsupported promise '{w}' is not in the source")
+    for w, digit in _NUMBER_WORDS.items():
+        if w in claim_words and digit not in extract_numbers(source) and w not in source_words:
+            reasons.append(f"number '{w}' is not in the source")
     for a, b in _ANTONYMS:
         for used, opposite in ((a, b), (b, a)):
             if used in claim_words and used not in source_words and opposite in source_words:
