@@ -2,7 +2,7 @@
 
 Given a **source text** and a **model answer**, this tool decides whether
 every claim in the answer is supported by the source. It returns a verdict
-(`grounded` / `not_grounded` / `insufficient_source`) and quotes the
+(`grounded` / `not_grounded` / `insufficient_source` / `no_claims`) and quotes the
 unsupported claims with the reason each one failed.
 
 It is deliberately small: no API keys, no network calls, no dependencies
@@ -10,12 +10,23 @@ beyond the Python standard library. The point is that every decision it
 makes can be explained line by line.
 
 ## Why I built it this way
-I build AI systems and sell them. I test model output because in sales, one wrong claim loses the customer. I don't trust model output — I test it, I know where it breaks, and I review generated code like my own. That is why this checker is small, tested, and honest about its limits instead of a long feature list.
+
+I build AI systems and I sell them — so I live on both sides of a wrong
+claim. As a builder, a hallucinated number is a bug. As a seller, one
+wrong claim in front of a customer loses the deal and the trust behind
+it. That is why I don't trust model output: I test it before I ship it,
+I know where my own solution breaks, and I review generated code as
+carefully as my own. This checker is that habit in code — small enough
+to explain line by line, tested on the failures that actually hurt
+(changed numbers, invented names, added details, flipped meanings), and
+honest about what it still misses instead of hiding behind a feature
+list. That is how I would build for your customers too.
 
 ## How to run
 
 ```bash
-# Demo: four cases (grounded, changed number, added detail, known failure)
+# Python 3.9+, standard library only. On Windows use `python` if `python3` is not on PATH.
+# Demo: four cases (grounded, changed number, added detail, negation flip)
 python3 examples.py
 
 # Check your own source/answer pair
@@ -79,12 +90,13 @@ those are the failures overlap-style scoring misses.
 
 Honest limits, in roughly the order I would hit them in production:
 
-1. **Negation.** "PostPilot does not email posts for approval" against a
-   source saying it does passes the overlap check — the words all match.
-   I kept this as a runnable known-failure test
-   (`test_negation_is_a_known_limitation`, marked `expectedFailure`) and
-   demo case 4 in `examples.py`, instead of hiding it. Negation needs
-   sentence-level comparison, not bag-of-words.
+1. **Negation scope.** A simple flip is now caught deterministically
+   ("does not email" against a source with no negation, and antonym
+   swaps like before/after — `test_negation_is_flagged`,
+   `test_antonym_swap_is_flagged`). What still breaks: scoped negation
+   ("not free, but discounted"), double negatives, and a source that
+   negates one claim while the answer negates a different one. That
+   needs sentence-level comparison, not cue words.
 2. **Multi-hop inference.** If the source says "founded in 2026" and
    "three years later it expanded", the answer "expanded in 2029" is a
    correct inference my checker flags, because 2029 is not in the source.
@@ -125,6 +137,10 @@ my tests caught:
   matched. That is why numbers/dates/names are now checked
   deterministically before the semantic score
   (`test_changed_number_is_flagged`).
+- Auditing my own draft before submitting caught more: a sentence-initial
+  invented name ("Priya founded...") was skipped as capitalisation, the
+  same date in a different format false-flagged, and "1999.00" did not
+  match "₹1,999". Each now has a regression test.
 - The name extractor initially flagged the first word of every sentence
   as an unknown proper name ("For ₹1,999 monthly, ..." → name "for"),
   which false-flagged a correct paraphrase. Sentence-initial words are
