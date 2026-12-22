@@ -103,8 +103,6 @@ class TestGroundedChecker(unittest.TestCase):
         result = check_grounded(SOURCE, "")
         self.assertFalse(result.grounded)
         self.assertEqual(result.verdict, "no_claims")
-
-
     def test_percent_is_not_a_plain_number(self):
         self.assertFalse(check_grounded("10 users joined.", "10% of users joined.").grounded)
         self.assertTrue(check_grounded("Discount is 10%.", "Discount is 10 percent.").grounded)
@@ -122,7 +120,6 @@ class TestGroundedChecker(unittest.TestCase):
     def test_k_suffix_matches_full_number(self):
         self.assertTrue(check_grounded("Price is 100000.", "Price is 100k.").grounded)
 
-
     def test_unsupported_promise_is_flagged(self):
         r = check_grounded("PostPilot costs \u20b91,999 per month.",
                            "PostPilot costs \u20b91,999 per month and is free forever.")
@@ -133,6 +130,23 @@ class TestGroundedChecker(unittest.TestCase):
     def test_number_word_match_passes(self):
         r = check_grounded("The plan includes 5 posts.", "The plan includes five posts.")
         self.assertTrue(r.grounded)
+
+    def test_qualifier_flip_is_flagged(self):
+        # "only" / "up to" / "more than" change the claim's meaning.
+        self.assertFalse(check_grounded("Users get email support.",
+                                        "Users only get email support.").grounded)
+        self.assertFalse(check_grounded("Discount is 50 percent today.",
+                                        "Discount is up to 50 percent today.").grounded)
+        self.assertFalse(check_grounded("Call at 5 am today.",
+                                        "Call at 5 pm today.").grounded)
+
+    def test_negative_number_is_flagged(self):
+        self.assertFalse(check_grounded("Temperature is 5 degrees.",
+                                        "Temperature is -5 degrees.").grounded)
+
+    def test_indian_units_match(self):
+        self.assertTrue(check_grounded("Price is 100000 rupees.",
+                                       "Price is 1 lakh rupees.").grounded)
 
 if __name__ == "__main__":
     unittest.main()
